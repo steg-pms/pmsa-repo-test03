@@ -1,0 +1,164 @@
+# PMS 배포 워크플로 기본 원본
+#
+# PMS 가 저장소를 만들 때 .github/workflows/pms-deploy.yml 로 넣는다.
+# 고객사 원본(efc_config cfg_id='pms_scm_deploy_yml')이 있으면 이 파일 대신 그것을 쓴다.
+# 러너(runs-on)와 "배포" 스텝은 고객사 환경에 맞게 바꾼다. 입력값·결과 콜백 스텝은 PMS 와의 약속이라 고치지 않는다.
+name: PMS 배포
+run-name: 배포 ${{ inputs.deployment_ticket_id }} (${{ inputs.environment }})
+
+on:
+    workflow_dispatch:   # PMS 배포 승인 시 실행
+      inputs:
+        deployment_ticket_id:
+          description: '배포 티켓 번호'
+          required: true
+          type: string
+        environment:
+          description: '배포 환경'
+          required: true
+          type: string
+        commit_sha:
+          description: '배포할 커밋 SHA'
+          required: true
+          type: string
+        reason:
+          description: '배포 이유'
+          required: false
+          default: '수동 배포'
+        # 아래는 PMS 가 관리하는 값을 실행마다 넘긴다. 비어 있으면 저장소 변수(PMS_CALLBACK_URL · PMS_PAGE_URL)를 쓴다
+        callback_url:
+          description: 'PMS 결과 전송 주소'
+          required: false
+          type: string
+        environment_key:
+          description: '배포 환경 코드값 (예: DEV, PRD)'
+          required: false
+          type: string
+        page_url:
+          description: '배포 결과 페이지 주소'
+          required: false
+          type: string
+
+permissions:
+    contents: read
+    id-token: write      # PMS 결과 전송 시 실행 증명서(OIDC) 발급
+
+jobs:
+    deploy:
+      runs-on: ubuntu-latest
+      steps:
+        - name: 배포 정보 확인
+          env:
+            TICKET_ID: ${{ inputs.deployment_ticket_id }}
+            ENVIRONMENT: ${{ inputs.environment }}
+            ENVIRONMENT_KEY: ${{ inputs.environment_key }}
+            COMMIT_SHA: ${{ inputs.commit_sha }}
+            REASON: ${{ inputs.reason }}
+          run: |
+            echo "배포 티켓: $TICKET_ID"
+            echo "배포 환경: $ENVIRONMENT ($ENVIRONMENT_KEY)"
+            echo "배포 SHA: $COMMIT_SHA"
+            echo "배포 이유: $REASON"
+
+        - name: Checkout
+          uses: actions/checkout@v4
+          with:
+            ref: ${{ inputs.commit_sha }}
+
+        # 고객사 배포 명령. 환경별로 나누려면 inputs.environment_key(DEV · PRD 등)로 가른다
+        - name: 배포
+          run: |
+            echo "배포 명령을 여기에 작성합니다."
+
+        # PMS 배포 결과 콜백 — 고치지 않는다
+        # 인증은 실행 증명서(OIDC)다. 저장소에 등록할 비밀값이 없다.
+        # 이 스텝이 실패하면 PMS 의 배포 건은 'ING' 로 남는다. 고친 뒤 Re-run jobs 로 재전송한다.
+        - name: PMS 배포 결과 콜백
+          if: always()
+          env:
+            PMS_CALLBACK_URL: ${{ inputs.callback_url || vars.PMS_CALLBACK_URL }}
+            PAGE_URL: ${{ inputs.page_url || vars.PMS_PAGE_URL }}
+            TICKET_ID: ${{ inputs.deployment_ticket_id }}
+            ENVIRONMENT: ${{ inputs.environment }}
+            COMMIT_SHA: ${{ inputs.commit_sha }}
+            JOB_STATUS: ${{ job.status }}
+            RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            WORKFLOW_SHA: ${{ github.sha }}
+            RUN_ID: ${{ github.run_id }}
+            RUN_NUMBER: ${{ github.run_number }}
+          run: |
+            if [ -z "$PMS_CALLBACK_URL" ]; then
+              echo "::error::PMS 결과 전송 주소가 없다. PMS 의 pms_scm.callbackBaseUrl 또는 저장소 변수 PMS_CALLBACK_URL 확인"
+              exit 1
+            fi
+            if [ -z "$ACTIONS_ID_TOKEN_REQUEST_URL" ]; then
+              echo "::error::실행 증명서를 발급받을 수 없다. 워크플로 permissions 에 id-token: write 가 있는지 확인"
+              exit 1
+            fi
+
+            # 실행 증명서 발급 - 대상(audience)은 콜백 URL. 전송 직전에 받으므로 배포 시간과 무관(유효 5분)
+            OIDC_JSON=$(curl -sS -G "$ACTIONS_ID_TOKEN_REQUEST_URL" \
+              --data-urlencode "audience=$PMS_CALLBACK_URL" \
+              -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN") || OIDC_JSON=""
+            OIDC_TOKEN=$(printf '%s' "$OIDC_JSON" | sed -n 's/.*"value"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+            if [ -z "$OIDC_TOKEN" ]; then
+              echo "::error::실행 증명서 발급 실패"
+              exit 1
+            fi
+            echo "::add-mask::$OIDC_TOKEN"
+
+            # 결과 페이지 URL(배포된 서비스 주소)은 성공했을 때만. 없으면 비운다 —
+            # 실행 내역은 run_url 로 따로 가므로 여기에 실행 로그 주소를 채우지 않는다
+            if [ "$JOB_STATUS" != "success" ]; then
+              PAGE_URL=""
+            fi
+
+            cat > payload.json <<EOF
+            {
+              "deployment_ticket_id": "$TICKET_ID",
+              "environment": "$ENVIRONMENT",
+              "status": "$JOB_STATUS",
+              "page_url": "$PAGE_URL",
+              "run_url": "$RUN_URL",
+              "commit_sha": "$COMMIT_SHA",
+              "workflow_sha": "$WORKFLOW_SHA",
+              "run_id": "$RUN_ID",
+              "run_number": "$RUN_NUMBER"
+            }
+            EOF
+            echo "콜백 전송: $PMS_CALLBACK_URL"
+
+            HTTP=$(curl -sS -X POST "$PMS_CALLBACK_URL" \
+              --retry 3 --retry-connrefused --retry-delay 5 --max-time 60 \
+              -H "Content-Type: application/json" \
+              -H "X-PMS-OIDC-Token: $OIDC_TOKEN" \
+              -d @payload.json \
+              -o response.json -w '%{http_code}') || HTTP=""
+            echo "HTTP $HTTP"
+            cat response.json 2>/dev/null || true
+            echo
+
+            case "$HTTP" in
+              2*)
+                ;;
+              401)
+                echo "::error::PMS 콜백 인증 실패(401). 실행 증명서 검증 실패 또는 배포 건의 저장소와 다른 저장소에서 보냈다"
+                exit 1 ;;
+              500)
+                echo "::error::PMS 콜백 거부(500). PMS 서버에 콜백 기준 주소(pms_scm.callbackBaseUrl)가 설정되지 않았을 수 있다"
+                exit 1 ;;
+              503)
+                echo "::error::PMS 가 실행 증명서 공개키를 조회하지 못했다(503). PMS 서버 → GitHub 공개키 주소 접근(방화벽·인증서) 확인"
+                exit 1 ;;
+              ''|000)
+                echo "::error::PMS 콜백 서버에 접속하지 못했다. URL, 방화벽 확인: $PMS_CALLBACK_URL"
+                exit 1 ;;
+              *)
+                echo "::error::PMS 콜백 실패 HTTP $HTTP"
+                exit 1 ;;
+            esac
+
+            if grep -q '"applied"[[:space:]]*:[[:space:]]*false' response.json 2>/dev/null; then
+              echo "::warning::PMS 가 콜백을 반영하지 않았다. 위 응답의 reason 확인 (배포 건이 ING 로 남는다)"
+            fi
+            echo "PMS 콜백 완료"
