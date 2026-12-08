@@ -1,5 +1,5 @@
 # PMS 배포 워크플로 기본 원본
-#
+# 수정
 # PMS 가 저장소를 만들 때 .github/workflows/pms-deploy.yml 로 넣는다.
 # 고객사 원본(efc_config cfg_id='pms_scm_deploy_yml')이 있으면 이 파일 대신 그것을 쓴다.
 # 러너(runs-on)와 "배포" 스텝은 고객사 환경에 맞게 바꾼다. 입력값·결과 콜백 스텝은 PMS 와의 약속이라 고치지 않는다.
@@ -10,7 +10,7 @@ on:
     workflow_dispatch:   # PMS 배포 승인 시 실행
       inputs:
         deployment_ticket_id:
-          description: '배포 티켓 번호'
+          description: '배포 티켓 번호(수정)'
           required: true
           type: string
         environment:
@@ -22,7 +22,7 @@ on:
           required: true
           type: string
         reason:
-          description: '배포 이유'
+          description: '배포 이유 입니다.'
           required: false
           default: '수동 배포'
         # 아래는 PMS 가 관리하는 값을 실행마다 넘긴다. 비어 있으면 저장소 변수(PMS_CALLBACK_URL · PMS_PAGE_URL)를 쓴다
