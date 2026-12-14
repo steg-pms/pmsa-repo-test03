@@ -1,31 +1,31 @@
-# PMS 배포 워크플로 기본 원본
-# 수정
-# PMS 가 저장소를 만들 때 .github/workflows/pms-deploy.yml 로 넣는다.
-# 고객사 원본(efc_config cfg_id='pms_scm_deploy_yml')이 있으면 이 파일 대신 그것을 쓴다.
-# 러너(runs-on)와 "배포" 스텝은 고객사 환경에 맞게 바꾼다. 입력값·결과 콜백 스텝은 PMS 와의 약속이라 고치지 않는다.
+# PMS 배포 Workflow 기본 원본
+#
+# Workflow 템플릿(efc_config cfg_id='pms_scm_cicd_yml')을 처음 등록할 때 사용하는 원본입니다.
+# PMS는 저장소를 만들 때 이 파일이 아니라 config에 등록된 내용을 .github/workflows/pms-deploy.yml로 추가합니다.
+# 러너(runs-on)와 「배포」 단계는 고객사 환경에 맞게 수정합니다. 입력값과 결과 콜백 단계는 PMS와 맞춘 형식이므로 수정하지 않습니다.
 name: PMS 배포
 run-name: 배포 ${{ inputs.deployment_ticket_id }} (${{ inputs.environment }})
 
 on:
-    workflow_dispatch:   # PMS 배포 승인 시 실행
+    workflow_dispatch:   # PMS에서 배포를 승인하면 실행됩니다
       inputs:
         deployment_ticket_id:
-          description: '배포 티켓 번호(수정)'
+          description: '배포 티켓 번호'
           required: true
           type: string
         environment:
-          description: '배포 환경'
+          description: '배포 환경1'
           required: true
           type: string
         commit_sha:
-          description: '배포할 커밋 SHA'
+          description: '배포할 커밋 SHA '
           required: true
           type: string
         reason:
-          description: '배포 이유 입니다.'
+          description: '배포 이유'
           required: false
           default: '수동 배포'
-        # 아래는 PMS 가 관리하는 값을 실행마다 넘긴다. 비어 있으면 저장소 변수(PMS_CALLBACK_URL · PMS_PAGE_URL)를 쓴다
+        # 아래 값은 PMS가 실행할 때마다 전달합니다. 비어 있으면 저장소 변수(PMS_CALLBACK_URL · PMS_PAGE_URL)를 사용합니다.
         callback_url:
           description: 'PMS 결과 전송 주소'
           required: false
@@ -38,10 +38,26 @@ on:
           description: '배포 결과 페이지 주소'
           required: false
           type: string
+        # 아래 3개 입력값은 필요할 때만 PMS가 전달합니다. 선언하지 않은 입력값을 전달하면 GitHub이 실행 요청을 거부합니다(422).
+        deploy_branches:
+          description: 'CI: commit_sha에 이어 Merge할 배포 브랜치(JSON 배열 [{"name","sha"}], 선택한 순서)'
+          required: false
+          type: string
+          default: ''
+        package_tag:
+          description: '개발 · 운영: 배포할 패키지 태그(JSON 배열)'
+          required: false
+          type: string
+          default: ''
+        repository_id:
+          description: '개발 · 운영: 저장소 숫자 ID'
+          required: false
+          type: string
+          default: ''
 
 permissions:
     contents: read
-    id-token: write      # PMS 결과 전송 시 실행 증명서(OIDC) 발급
+    id-token: write      # 결과를 PMS에 전송할 때 실행 증명서(OIDC)를 발급합니다
 
 jobs:
     deploy:
@@ -65,14 +81,31 @@ jobs:
           with:
             ref: ${{ inputs.commit_sha }}
 
-        # 고객사 배포 명령. 환경별로 나누려면 inputs.environment_key(DEV · PRD 등)로 가른다
+        # 고객사 배포 명령을 작성합니다. 배포 환경은 ENVIRONMENT_KEY(CI · DEV · PRD 등)로 구분합니다.
+        #   CI: COMMIT_SHA 기준으로 DEPLOY_BRANCHES를 순서대로 Merge한 뒤 빌드 · 배포합니다.
+        #   개발 · 운영: PACKAGE_TAG의 패키지를 배포합니다. 패키지가 있는 저장소는 REPOSITORY_ID입니다.
+        # 배포가 끝날 때까지 기다린 뒤 종료해야 PMS에 실제 배포 결과가 기록됩니다.
+        #
+        # PMS에 전달할 값은 $GITHUB_ENV에 저장합니다. 결과 콜백 단계가 읽어서 함께 전송합니다(저장하지 않으면 전송하지 않습니다).
+        #   실패한 경우(저장한 뒤 exit 1)
+        #     echo "FAIL_REASON=배포 브랜치 sprint/B Merge 충돌" >> "$GITHUB_ENV"
+        #     echo "FAILED_BRANCH=sprint/B" >> "$GITHUB_ENV"
+        #   CI 빌드가 성공한 경우(RELEASES는 한 줄 JSON 배열)
+        #     echo "BUILD_COMMIT_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+        #     echo 'RELEASES=[{"release_id":123456,"package_tag":"test/v0.1.28-rc.28","project":"test"}]' >> "$GITHUB_ENV"
         - name: 배포
+          env:
+            ENVIRONMENT_KEY: ${{ inputs.environment_key }}
+            COMMIT_SHA: ${{ inputs.commit_sha }}
+            DEPLOY_BRANCHES: ${{ inputs.deploy_branches }}
+            PACKAGE_TAG: ${{ inputs.package_tag }}
+            REPOSITORY_ID: ${{ inputs.repository_id }}
           run: |
             echo "배포 명령을 여기에 작성합니다."
 
-        # PMS 배포 결과 콜백 — 고치지 않는다
-        # 인증은 실행 증명서(OIDC)다. 저장소에 등록할 비밀값이 없다.
-        # 이 스텝이 실패하면 PMS 의 배포 건은 'ING' 로 남는다. 고친 뒤 Re-run jobs 로 재전송한다.
+        # PMS 배포 결과 콜백: 수정하지 않습니다.
+        # 인증은 실행 증명서(OIDC)를 사용하므로 저장소에 등록할 비밀값이 없습니다.
+        # 이 단계가 실패하면 PMS 배포 티켓은 진행중(ING)으로 남습니다. 원인을 조치한 뒤 Re-run jobs로 다시 전송합니다.
         - name: PMS 배포 결과 콜백
           if: always()
           env:
@@ -88,44 +121,75 @@ jobs:
             RUN_NUMBER: ${{ github.run_number }}
           run: |
             if [ -z "$PMS_CALLBACK_URL" ]; then
-              echo "::error::PMS 결과 전송 주소가 없다. PMS 의 pms_scm.callbackBaseUrl 또는 저장소 변수 PMS_CALLBACK_URL 확인"
+              echo "::error::PMS 결과 전송 주소가 없습니다. PMS 설정(pms_scm.callbackBaseUrl) 또는 저장소 변수 PMS_CALLBACK_URL을 확인해 주세요."
               exit 1
             fi
             if [ -z "$ACTIONS_ID_TOKEN_REQUEST_URL" ]; then
-              echo "::error::실행 증명서를 발급받을 수 없다. 워크플로 permissions 에 id-token: write 가 있는지 확인"
+              echo "::error::실행 증명서를 발급받을 수 없습니다. Workflow permissions에 id-token: write가 있는지 확인해 주세요."
               exit 1
             fi
 
-            # 실행 증명서 발급 - 대상(audience)은 콜백 URL. 전송 직전에 받으므로 배포 시간과 무관(유효 5분)
+            # 실행 증명서를 발급합니다. 대상(audience)은 콜백 URL이며, 전송 직전에 발급하므로 배포 시간과 관계없습니다(유효 5분).
             OIDC_JSON=$(curl -sS -G "$ACTIONS_ID_TOKEN_REQUEST_URL" \
               --data-urlencode "audience=$PMS_CALLBACK_URL" \
               -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN") || OIDC_JSON=""
             OIDC_TOKEN=$(printf '%s' "$OIDC_JSON" | sed -n 's/.*"value"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
             if [ -z "$OIDC_TOKEN" ]; then
-              echo "::error::실행 증명서 발급 실패"
+              echo "::error::실행 증명서 발급에 실패했습니다."
               exit 1
             fi
             echo "::add-mask::$OIDC_TOKEN"
 
-            # 결과 페이지 URL(배포된 서비스 주소)은 성공했을 때만. 없으면 비운다 —
-            # 실행 내역은 run_url 로 따로 가므로 여기에 실행 로그 주소를 채우지 않는다
+            # 결과 페이지 URL(배포된 서비스 주소)은 성공한 경우에만 전송하고, 그 외에는 비웁니다.
+            # 실행 로그 주소는 run_url로 따로 전송하므로 여기에 넣지 않습니다.
             if [ "$JOB_STATUS" != "success" ]; then
               PAGE_URL=""
             fi
 
-            cat > payload.json <<EOF
-            {
-              "deployment_ticket_id": "$TICKET_ID",
-              "environment": "$ENVIRONMENT",
-              "status": "$JOB_STATUS",
-              "page_url": "$PAGE_URL",
-              "run_url": "$RUN_URL",
-              "commit_sha": "$COMMIT_SHA",
-              "workflow_sha": "$WORKFLOW_SHA",
-              "run_id": "$RUN_ID",
-              "run_number": "$RUN_NUMBER"
-            }
-            EOF
+            # 전송 본문은 jq로 생성합니다. 실패 사유에 따옴표 · 줄바꿈이 있어도 JSON 형식이 깨지지 않습니다.
+            if ! command -v jq >/dev/null 2>&1; then
+              echo "::error::jq가 설치되어 있지 않아 결과를 전송할 수 없습니다. 러너(runs-on)에 jq를 설치해 주세요."
+              exit 1
+            fi
+
+            # 「배포」 단계에서 $GITHUB_ENV에 저장한 값입니다. RELEASES가 JSON 배열이 아니면 RELEASES만 제외하고 전송합니다.
+            RELEASES_JSON=null
+            if [ -n "$RELEASES" ]; then
+              if printf '%s' "$RELEASES" | jq -e 'type == "array"' >/dev/null 2>&1; then
+                RELEASES_JSON="$RELEASES"
+              else
+                echo "::warning::RELEASES가 JSON 배열 형식이 아니어서 제외하고 전송합니다: $RELEASES"
+              fi
+            fi
+
+            jq -n \
+              --arg deployment_ticket_id "$TICKET_ID" \
+              --arg environment "$ENVIRONMENT" \
+              --arg status "$JOB_STATUS" \
+              --arg page_url "$PAGE_URL" \
+              --arg run_url "$RUN_URL" \
+              --arg commit_sha "$COMMIT_SHA" \
+              --arg workflow_sha "$WORKFLOW_SHA" \
+              --arg run_id "$RUN_ID" \
+              --arg run_number "$RUN_NUMBER" \
+              --arg fail_reason "$FAIL_REASON" \
+              --arg failed_branch "$FAILED_BRANCH" \
+              --arg build_commit_sha "$BUILD_COMMIT_SHA" \
+              --argjson releases "$RELEASES_JSON" \
+              '{"deployment_ticket_id": $deployment_ticket_id,
+                "environment": $environment,
+                "status": $status,
+                "page_url": $page_url,
+                "run_url": $run_url,
+                "commit_sha": $commit_sha,
+                "workflow_sha": $workflow_sha,
+                "run_id": $run_id,
+                "run_number": $run_number,
+                "fail_reason": $fail_reason,
+                "failed_branch": $failed_branch,
+                "build_commit_sha": $build_commit_sha}
+               + (if $releases == null then {} else {"releases": $releases} end)' > payload.json
+            cat payload.json
             echo "콜백 전송: $PMS_CALLBACK_URL"
 
             HTTP=$(curl -sS -X POST "$PMS_CALLBACK_URL" \
@@ -142,23 +206,23 @@ jobs:
               2*)
                 ;;
               401)
-                echo "::error::PMS 콜백 인증 실패(401). 실행 증명서 검증 실패 또는 배포 건의 저장소와 다른 저장소에서 보냈다"
+                echo "::error::PMS 콜백 인증에 실패했습니다(401). 실행 증명서 검증에 실패했거나, 배포 티켓의 저장소와 다른 저장소에서 전송했습니다."
                 exit 1 ;;
               500)
-                echo "::error::PMS 콜백 거부(500). PMS 서버에 콜백 기준 주소(pms_scm.callbackBaseUrl)가 설정되지 않았을 수 있다"
+                echo "::error::PMS가 콜백을 거부했습니다(500). PMS 서버에 콜백 기준 주소(pms_scm.callbackBaseUrl)가 설정되어 있는지 확인해 주세요."
                 exit 1 ;;
               503)
-                echo "::error::PMS 가 실행 증명서 공개키를 조회하지 못했다(503). PMS 서버 → GitHub 공개키 주소 접근(방화벽·인증서) 확인"
+                echo "::error::PMS가 실행 증명서 공개키를 조회하지 못했습니다(503). PMS 서버에서 GitHub 공개키 주소에 접근할 수 있는지(방화벽 · 인증서) 확인해 주세요."
                 exit 1 ;;
               ''|000)
-                echo "::error::PMS 콜백 서버에 접속하지 못했다. URL, 방화벽 확인: $PMS_CALLBACK_URL"
+                echo "::error::PMS 콜백 서버에 접속하지 못했습니다. URL과 방화벽을 확인해 주세요: $PMS_CALLBACK_URL"
                 exit 1 ;;
               *)
-                echo "::error::PMS 콜백 실패 HTTP $HTTP"
+                echo "::error::PMS 콜백에 실패했습니다. HTTP $HTTP"
                 exit 1 ;;
             esac
 
             if grep -q '"applied"[[:space:]]*:[[:space:]]*false' response.json 2>/dev/null; then
-              echo "::warning::PMS 가 콜백을 반영하지 않았다. 위 응답의 reason 확인 (배포 건이 ING 로 남는다)"
+              echo "::warning::PMS가 콜백을 반영하지 않았습니다. 위 응답의 reason을 확인해 주세요(배포 티켓은 진행중(ING)으로 남습니다)."
             fi
             echo "PMS 콜백 완료"
